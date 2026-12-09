@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- lanelet2cr crash (`TypeError`) in the left/right boundary-side check when the curvilinear projection fails, e.g., for unordered way nodes
+
 ## [0.8.5] - 2025-09-29
 
 ### Added
