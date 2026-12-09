@@ -133,6 +133,36 @@ def is_correct_left_right_boundary_assignment(lanelet: Lanelet) -> bool:
     )
 
 
+def _signed_lateral_offsets(polyline: np.ndarray, points: np.ndarray) -> np.ndarray:
+    """
+    Computes the signed lateral offset of each point with respect to a polyline without using a
+    curvilinear coordinate system. The magnitude is the distance to the closest polyline segment;
+    the sign is positive if the point lies on the left side of that segment (w.r.t. the polyline
+    direction) and negative if it lies on the right side.
+
+    :param polyline: Polyline with shape (n, 2), n >= 2.
+    :param points: Points with shape (m, 2).
+    :return: Signed lateral offsets with shape (m,).
+    """
+    polyline = np.asarray(polyline, dtype=float)[:, :2]
+    points = np.asarray(points, dtype=float)[:, :2]
+    seg_start = polyline[:-1]
+    seg_vec = polyline[1:] - seg_start
+    seg_len_sq = np.einsum("ij,ij->i", seg_vec, seg_vec)
+    seg_len_sq = np.where(seg_len_sq > 0.0, seg_len_sq, np.finfo(float).eps)
+
+    # rel[m, s] is the vector from the start of segment s to point m
+    rel = points[:, None, :] - seg_start[None, :, :]
+    t = np.clip(np.einsum("msj,sj->ms", rel, seg_vec) / seg_len_sq, 0.0, 1.0)
+    proj = seg_start[None, :, :] + t[..., None] * seg_vec[None, :, :]
+    dist = np.linalg.norm(points[:, None, :] - proj, axis=2)
+    closest = np.argmin(dist, axis=1)
+
+    idx = np.arange(len(points))
+    cross = seg_vec[closest, 0] * rel[idx, closest, 1] - seg_vec[closest, 1] * rel[idx, closest, 0]
+    return np.sign(cross) * dist[idx, closest]
+
+
 def _wrong_left_right_boundary_side(
     center_vertices: np.ndarray,
     left_vertices: np.ndarray,
@@ -178,6 +208,17 @@ def _wrong_left_right_boundary_side(
             )
             center_vertices = resample_polyline(center_vertices, config.resampling_repeated_step)
             continue
+
+    if left is None or right is None:
+        # The curvilinear coordinate system could not be constructed or could not project all
+        # boundary vertices for any parameter combination, e.g., if the boundary nodes are not
+        # ordered along the lane. Fall back to a purely geometric side check (see issue #47).
+        logging.warning(
+            "_wrong_left_right_boundary_side: curvilinear projection failed for all parameter "
+            "combinations; falling back to geometric side check."
+        )
+        left = _signed_lateral_offsets(center_vertices, left_vertices)
+        right = _signed_lateral_offsets(center_vertices, right_vertices)
 
     # >= since we use the function also for the lanelet2cr conversion where it might be
     # that start/ending vertices of forks/merges match
